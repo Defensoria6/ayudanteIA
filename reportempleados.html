@@ -6,8 +6,6 @@
 <title>Reporte Estadístico por Empleado · Pase Digital</title>
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
 <style>
 :root{--ok:#10b981;--acc:#06b6d4;--warn:#f59e0b;--bad:#ef4444;--bg:#f1f5f9;--sf:#fff;--tx:#0f172a;--mu:#64748b;--bd:#e2e8f0}
 *{margin:0;padding:0;box-sizing:border-box}
@@ -100,14 +98,14 @@ tbody tr{cursor:pointer}tbody tr:hover{background:#f0fdf4}tbody tr.sel{backgroun
 'use strict';
 
 /* ============ 1. CONFIGURACIÓN ============ */
-firebase.initializeApp({apiKey:"AIzaSyBiPiBIUTecqjifyZBqbrNw8aQNv7rwqwA",authDomain:"pasedefensoria6.firebaseapp.com",projectId:"pasedefensoria6",storageBucket:"pasedefensoria6.firebasestorage.app",messagingSenderId:"785250989941",appId:"1:785250989941:web:1bfb35a5f954144dbb853c"});
-const db=firebase.firestore();
+const DATA_URL='https://raw.githubusercontent.com/Defensoria6/pase-digital/refs/heads/main/datos.json';
+const REFRESCO_MS=300000;               /* releer el JSON cada 5 min (GitHub raw cachea ~5 min) */
 
 const NIV={1:5,2:3,3:3,4:2};              /* nivel → días hábiles de plazo */
 const HORA_INICIO=7,HORA_CORTE=12;        /* asignado después de las 12 → cuenta desde el día hábil siguiente; vence a las 12 */
 const EXTRA={2026:[[11,9],[11,16],[12,7]]}; /* días no laborables adicionales [mes,día]. Completar para otros años */
 const MES=['ene','feb','mar','abr','may','jun','jul','ago','sep','oct','nov','dic'];
-const EMPS=[['emp1','Bazante Nadia Romina'],['emp2','Bolillat Cesar Enrique'],['emp3','Cardozo Maria Raquel'],['emp4','Cedron Noelia'],['emp6','Fioravante Rómulo'],['emp7','Gonzalez Alberto Misael'],['emp8','Gonzalez Juan Jose'],['emp9','Gudiño Natalia Esther'],['emp15','Martinis Carlos Esteban'],['emp10','Ortega Lucia Noemi'],['emp11','Pablos Patricia Tamara'],['emp12','Palacios Ana Gabriela'],['emp13','Sosa Rita Cecilia']]
+const EMPS=[['emp1','Bazante Nadia Romina'],['emp2','Bolillat Cesar Enrique'],['emp3','Cardozo Maria Raquel'],['emp4','Cedron Noelia'],['emp5','Escobar Monica Graciela'],['emp6','Fioravante Rómulo'],['emp7','Gonzalez Alberto Misael'],['emp8','Gonzalez Juan Jose'],['emp9','Gudiño Natalia Esther'],['emp15','Martinis Carlos Esteban'],['emp10','Ortega Lucia Noemi'],['emp11','Pablos Patricia Tamara'],['emp12','Palacios Ana Gabriela'],['emp13','Sosa Rita Cecilia']]
   .map(([id,nombre],i)=>({id,nombre,corto:nombre.split(' ').slice(0,2).join(' '),color:`hsl(${(i*137.5)%360} 68% 46%)`}));
 
 /* ============ 2. UTILIDADES ============ */
@@ -160,12 +158,25 @@ function categoria(c){
   if(!/(nuevo\s*patrocinio|patrocinio\s*nuevo)/.test(n))return '';
   return /violencia/.test(n)?'npvf':'np';
 }
+/* Tipos de causa: unifica variantes ("Guarda "/"Guarda", "ADOPCION PLENA"/"adopción plena") y repara tildes mal codificadas (Ã³ → ó) */
+const TIPOS=new Map();
+function limpiarTipo(t){
+  let s=String(t??'').trim();
+  if(/[\u00c3\u00c2]/.test(s)){try{s=decodeURIComponent(escape(s))}catch{}}
+  return s.replace(/\s+/g,' ').trim();
+}
+function registrarTipo(t){
+  const s=limpiarTipo(t);if(!s)return;
+  const k=norm(s),v=(s===s.toUpperCase()||s===s.toLowerCase())?s.charAt(0).toUpperCase()+s.slice(1).toLowerCase():s,ac=/[\u00c0-\u017f]/,prev=TIPOS.get(k);
+  if(!prev||(ac.test(v)&&!ac.test(prev)))TIPOS.set(k,v);
+}
+const tipoLimpio=t=>TIPOS.get(norm(limpiarTipo(t)))||'Sin especificar';
 function buscarEmp(v){if(!v)return null;const n=norm(v).trim();return EMPS.find(x=>x.id===v||norm(x.nombre).trim()===n)||null}
 
-/* Convierte un documento de Firestore en una fila lista para calcular KPIs */
+/* Convierte un registro del JSON en una fila lista para calcular KPIs */
 function enriquecer(c){
   const e=[c.empleadoAsignado,c.empleadoId,c.empleadoOriginal].map(buscarEmp).find(Boolean);if(!e)return null;
-  const p=plazo(c),r={num:c.numero,emp:e.id,estado:c.estado,tipo:c.tipo||'Sin especificar',cat:categoria(c),nivel:p?p.n:(parseInt(c.nivelSecretario||c.nivelOperador)||1),am:p?mk(p.a):null};
+  const p=plazo(c),r={num:c.numero,emp:e.id,estado:c.estado,tipo:tipoLimpio(c.tipo),cat:categoria(c),nivel:p?p.n:(parseInt(c.nivelSecretario||c.nivelOperador)||1),am:p?mk(p.a):null};
   if(!p)return r;
   if(c.estado==='finalizada'){
     const f=toDate(c.fechaFinalizacion)||toDate(c.fechaResolucionEmpleado);
@@ -198,7 +209,7 @@ const porMes={
 };
 
 /* ============ 5. ESTADO ============ */
-let rows=[],M=[],PER=new Set(),SIN=0,sel=new Set(EMPS.map(e=>e.id)),detId=null;const charts={};
+let rows=[],M=[],PER=new Set(),SIN=0,SINA=0,DESC=[],sel=new Set(EMPS.map(e=>e.id)),detId=null;const charts={};
 const delEmp=id=>rows.filter(r=>r.emp===id);
 const enPeriodo=l=>l.filter(r=>r.am?PER.has(r.am):$('rango').value==='all');
 const statsEmps=()=>EMPS.map(e=>({e,s:stats(enPeriodo(delEmp(e.id)))})).filter(x=>x.s.total);
@@ -249,7 +260,7 @@ function renderKPIs(){
   $('subT').textContent=`Expedientes asignados en el período · ${M.length?lbl(M[0])+' a '+lbl(M[M.length-1]):'sin datos'}`;
   $('kpiT').innerHTML=kpis(stats(enPeriodo(rows)));
   const sinF=rows.filter(r=>!r.am).length,finSF=rows.filter(r=>r.estado==='finalizada'&&r.am&&!r.fm).length,q=[];
-  if(SIN)q.push(`${pl(SIN)} sin empleado reconocido`);
+  if(SIN)q.push(`${pl(SIN)} con empleado no incluido en la lista EMPS (${DESC.join(', ')})`);
   if(sinF)q.push(`${pl(sinF)} sin fecha de asignación (solo cuentan en "Todo el historial")`);
   if(finSF)q.push(`${pl(finSF)} finalizado${finSF===1?'':'s'} sin fecha de finalización (no entran al % de cumplimiento)`);
   $('calidad').innerHTML=q.length?'⚠️ Calidad de datos: '+q.join(' · '):'';
@@ -349,19 +360,34 @@ function render(){
 }
 $('rango').onchange=render;
 
-/* ============ 7. FIRESTORE (tiempo real) ============ */
+/* ============ 7. DATOS (JSON remoto) ============ */
 function estado(t,c){$('live').className='live '+c;$('liveTxt').textContent=t}
-db.collection('operador').onSnapshot(snap=>{
-  const out=[];let sin=0,mal=0;
-  snap.forEach(d=>{
-    if(d.id==='config'||d.id==='secretario_config')return;
-    const x=d.data();if(!x.numero)return;
-    try{const r=enriquecer(x);r?out.push(r):sin++}catch(err){mal++;console.warn('Expediente con datos inválidos:',d.id,err)}
+let ultimaExp=null;
+function procesar(causas,exp){
+  const out=[],desc=new Set();let sin=0,sina=0,mal=0;
+  TIPOS.clear();causas.forEach(x=>x&&registrarTipo(x.tipo));
+  causas.forEach(x=>{
+    if(!x||!x.numero)return;
+    const ide=x.empleadoAsignado||x.empleadoId||x.empleadoOriginal;
+    try{const r=enriquecer(x);if(r)out.push(r);else if(ide){sin++;desc.add(ide)}else sina++}catch(err){mal++;console.warn('Expediente con datos inválidos:',x.id,err)}
   });
-  rows=out;SIN=sin;
-  estado(`En vivo · ${rows.length} expedientes`+(sin?` · ${sin} sin empleado reconocido`:'')+(mal?` · ${mal} con datos inválidos`:''),'on');
+  rows=out;SIN=sin;SINA=sina;DESC=[...desc].sort();
+  const f=toDate(exp),cuando=f?` · exportado ${f.toLocaleString('es-AR',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit'})}`:'';
+  estado(`Datos JSON · ${rows.length} expedientes`+(sina?` · ${sina} sin empleado asignado`:'')+(sin?` · ${sin} con empleado desconocido`:'')+(mal?` · ${mal} con datos inválidos`:'')+cuando,'on');
   try{render()}catch(err){console.error(err);estado('Error al generar el reporte','err')}
-},err=>{console.error(err);estado('Error de conexión con Firestore','err')});
+}
+async function cargar(){
+  try{
+    const res=await fetch(DATA_URL,{cache:'no-store'});
+    if(!res.ok)throw new Error('HTTP '+res.status);
+    const json=await res.json();
+    if(!json||!Array.isArray(json.causas))throw new Error('El JSON no contiene la lista "causas"');
+    const exp=json.meta&&json.meta.exportado||null;
+    if(exp&&exp===ultimaExp)return;                 /* sin cambios desde la última lectura */
+    ultimaExp=exp;procesar(json.causas,exp);
+  }catch(err){console.error(err);estado('Error al cargar datos.json','err')}
+}
+cargar();setInterval(cargar,REFRESCO_MS);
 })();
 </script>
 </body>
